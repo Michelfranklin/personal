@@ -15,10 +15,14 @@ npm install
 npm run dev     # http://localhost:5173
 npm test        # testes da lógica (cenários, duplicidade, média de 4 semanas)
 npm run build   # gera dist/ estático
+npm run build:gas  # gera ../apps-script/Index.html para o Google Apps Script
 ```
+
+Em `npm run dev` os dados ficam no `localStorage` do navegador. Publicado no Google Apps Script, o app lê e grava na planilha do Google Drive: veja [`../apps-script/GUIA.md`](../apps-script/GUIA.md).
 
 ## Limites desta versão
 
-- Os dados ficam só no `localStorage` do navegador: não há login, servidor nem backup.
+- Metas ainda vêm do código (a aba Metas da planilha já guarda a v1, mas a interface não a lê).
+- Upload de arquivos para a pasta Originais e OCR ainda não existem na interface.
 - Sem edição de registros (apenas exclusão) e sem edição/versionamento de metas na interface.
 - Cintura e HbA1c aparecem como "Sem registro" até as telas Corpo e Exames existirem.

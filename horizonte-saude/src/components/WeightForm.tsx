@@ -104,7 +104,7 @@ export function WeightForm({ records, today, onAdd }: Props) {
       {saved && <p className="msg msg-ok" role="status">{saved}</p>}
       <div className="form-actions">
         <button type="submit" className="btn-primary">{pendingDuplicate ? 'Salvar mesmo assim' : 'Salvar'}</button>
-        <span className="muted small">Fica salvo só neste navegador.</span>
+        <span className="muted small">Origem e data ficam registradas junto com o valor.</span>
       </div>
     </form>
   );
