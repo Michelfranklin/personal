@@ -23,6 +23,10 @@ export interface WeightRecord {
   note?: string;
   /** Ex.: ano do print Fitdays inferido pelo contexto do envio. */
   datePending?: boolean;
+  /** Arquivo original (aba Arquivos) de onde o valor foi conferido. */
+  fileId?: string;
+  /** 'pendente' para valores ainda não conferidos no documento original. */
+  reviewStatus?: 'pendente' | 'confirmado';
 }
 
 export function sortByDate(records: WeightRecord[]): WeightRecord[] {

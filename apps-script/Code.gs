@@ -9,6 +9,9 @@
  *   configurar()  → cria (ou completa) planilha, abas, pasta e dados iniciais.
  * Funções chamadas pela interface (google.script.run):
  *   api_listarPesos(), api_adicionarPeso(registro), api_excluirPeso(id, motivo)
+ *   api_lerMetas()
+ *   api_listarArquivos(), api_enviarArquivo(arquivo), api_extrairTexto(id),
+ *   api_marcarArquivo(id, status, observacao)
  */
 
 var FUSO = 'America/Sao_Paulo';
@@ -41,6 +44,11 @@ var COLUNAS_TEXTO = {
 };
 
 var FONTES_PESO = ['manual', 'fitdays', 'inbody', 'outra'];
+var TIPOS_ARQUIVO = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'];
+/** O OCR do Google Drive aceita PDF, PNG e JPEG; WebP fica só para conferência visual. */
+var TIPOS_OCR = ['image/png', 'image/jpeg', 'application/pdf'];
+var TAMANHO_MAXIMO = 10 * 1024 * 1024;
+var STATUS_ARQUIVO = ['recebido', 'texto_extraido', 'conferido', 'descartado'];
 
 /* ===================== Web app ===================== */
 
@@ -137,8 +145,8 @@ function semearSeVazio_(ss) {
   var res = ss.getSheetByName('Resultados');
   if (res.getLastRow() < 2) {
     [
-      { id: 'seed-inbody-2026-01-09', date: '2026-01-09', kg: 123.4, source: 'inbody', enteredOn: '2026-12-16', note: 'Laudo InBody de 09/01/2026 (contexto do projeto)' },
-      { id: 'seed-fitdays-2026-12-11', date: '2026-12-11', time: '07:38', kg: 121.9, source: 'fitdays', enteredOn: '2026-12-16', note: 'Print Fitdays: o print mostra só dia e mês; ano inferido pelo envio', datePending: true },
+      { id: 'seed-inbody-2026-01-09', date: '2026-01-09', kg: 123.4, source: 'inbody', enteredOn: '2026-12-16', note: 'Laudo InBody de 09/01/2026 (contexto do projeto)', reviewStatus: 'pendente' },
+      { id: 'seed-fitdays-2026-12-11', date: '2026-12-11', time: '07:38', kg: 121.9, source: 'fitdays', enteredOn: '2026-12-16', note: 'Print Fitdays: o print mostra só dia e mês; ano inferido pelo envio', datePending: true, reviewStatus: 'pendente' },
       { id: 'seed-manual-2026-12-16', date: '2026-12-16', kg: 120, source: 'manual', enteredOn: '2026-12-16', note: 'Peso inicial do projeto informado pelo usuário' },
     ].forEach(function (r) { res.appendRow(linhaPeso_(r)); });
   }
@@ -186,6 +194,7 @@ function api_listarPesos() {
       if (hora) r.time = hora;
       if (l[col.observacao]) r.note = String(l[col.observacao]);
       if (l[col.data_pendente] === true) r.datePending = true;
+      if (l[col.arquivo_id]) r.fileId = String(l[col.arquivo_id]);
       return r;
     });
 }
@@ -220,6 +229,145 @@ function api_excluirPeso(id, motivo) {
   });
 }
 
+/* ===================== Metas ===================== */
+
+/** Devolve a maior versão de metas da aba Metas, no formato usado pela interface. */
+function api_lerMetas() {
+  var aba = planilha_(false).getSheetByName('Metas');
+  if (aba.getLastRow() < 2) return null;
+  var col = indice_(ABAS.Metas);
+  var linhas = aba.getRange(2, 1, aba.getLastRow() - 1, ABAS.Metas.length).getValues()
+    .filter(function (l) { return l[col.versao] !== '' && l[col.data_marco] !== ''; });
+  if (!linhas.length) return null;
+  var versao = Math.max.apply(null, linhas.map(function (l) { return Number(l[col.versao]); }));
+  var daVersao = linhas.filter(function (l) { return Number(l[col.versao]) === versao; });
+  var ordem = ['otimista', 'realista', 'pessimista'];
+  var cenarios = {};
+  daVersao.forEach(function (l) {
+    var id = String(l[col.cenario]).trim().toLowerCase();
+    if (ordem.indexOf(id) < 0) throw new Error('Cenário desconhecido na aba Metas: ' + l[col.cenario]);
+    cenarios[id] = cenarios[id] || { id: id, label: id.charAt(0).toUpperCase() + id.slice(1), milestones: [] };
+    cenarios[id].milestones.push({ date: dataIso_(l[col.data_marco]), kg: Number(l[col.peso_kg]) });
+  });
+  var lista = ordem.filter(function (id) { return cenarios[id]; }).map(function (id) {
+    cenarios[id].milestones.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    return cenarios[id];
+  });
+  if (lista.length !== 3) throw new Error('A versão ' + versao + ' das metas precisa ter os três cenários.');
+  var base = lista[0].milestones[0];
+  lista.forEach(function (c) {
+    var b = c.milestones[0];
+    if (b.date !== base.date || b.kg !== base.kg) {
+      throw new Error('Na versão ' + versao + ' das metas, os três cenários precisam começar no mesmo marco-base (data e peso).');
+    }
+  });
+  var ultimo = lista[0].milestones[lista[0].milestones.length - 1];
+  var primeira = daVersao[0];
+  return {
+    version: versao,
+    createdOn: dataIso_(primeira[col.vigente_desde]),
+    reason: String(primeira[col.motivo] || ''),
+    baseDate: base.date,
+    baseKg: base.kg,
+    deadline: ultimo.date,
+    scenarios: lista,
+  };
+}
+
+/* ===================== Arquivos originais ===================== */
+
+function api_listarArquivos() {
+  var aba = planilha_(false).getSheetByName('Arquivos');
+  if (aba.getLastRow() < 2) return [];
+  var col = indice_(ABAS.Arquivos);
+  return aba.getRange(2, 1, aba.getLastRow() - 1, ABAS.Arquivos.length).getValues()
+    .filter(function (l) { return l[col.id] !== ''; })
+    .map(function (l) {
+      return {
+        id: String(l[col.id]), name: String(l[col.nome]), driveFileId: String(l[col.drive_file_id]),
+        url: l[col.drive_file_id] ? 'https://drive.google.com/file/d/' + l[col.drive_file_id] + '/view' : '',
+        mimeType: String(l[col.tipo]), sha256: String(l[col.sha256]), receivedAt: String(l[col.recebido_em]),
+        status: String(l[col.status]), note: String(l[col.observacao] || ''),
+        ocr: TIPOS_OCR.indexOf(String(l[col.tipo])) >= 0,
+      };
+    });
+}
+
+/**
+ * Guarda o original na pasta "Originais" sem alterá-lo.
+ * Se o mesmo conteúdo (SHA-256) já foi enviado, não grava de novo e avisa,
+ * a menos que `forcar` seja verdadeiro.
+ */
+function api_enviarArquivo(a) {
+  if (!a || typeof a !== 'object') throw new Error('Arquivo inválido.');
+  if (TIPOS_ARQUIVO.indexOf(a.mimeType) < 0) throw new Error('Tipo não aceito: use PNG, JPEG, WebP ou PDF.');
+  var bytes = Utilities.base64Decode(String(a.base64));
+  if (bytes.length > TAMANHO_MAXIMO) throw new Error('Arquivo maior que 10 MB.');
+  var calculado = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)
+    .map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
+  // O navegador envia o SHA-256 quando consegue calculá-lo; serve para conferir a integridade.
+  if (a.sha256 && calculado !== a.sha256) throw new Error('O arquivo chegou corrompido. Tente enviar de novo.');
+  a.sha256 = calculado;
+  var nome = String(a.name || 'arquivo').replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
+
+  return comTrava_(function (ss) {
+    var repetido = api_listarArquivos().filter(function (f) { return f.sha256 === a.sha256 && f.status !== 'descartado'; })[0];
+    if (repetido && !a.forcar) return { duplicateOf: repetido };
+    var pasta = pastaPorPropriedade_('PASTA_ORIGINAIS_ID');
+    if (!pasta) throw new Error('Pasta Originais não encontrada. Execute configurar() de novo.');
+    var arquivo = pasta.createFile(Utilities.newBlob(bytes, a.mimeType, nome));
+    var id = Utilities.getUuid();
+    var aba = ss.getSheetByName('Arquivos');
+    aba.appendRow([id, nome, arquivo.getId(), a.mimeType, a.sha256, agora_(), 'recebido',
+      repetido ? 'Enviado de novo apesar do aviso de duplicidade (igual a ' + repetido.name + ')' : '']);
+    historico_(ss, 'app', 'Arquivos', aba.getLastRow(), id, 'criação', '', nome, '');
+    return { file: api_listarArquivos().filter(function (f) { return f.id === id; })[0] };
+  });
+}
+
+/**
+ * Extrai o texto pelo OCR do próprio Google Drive: cria uma cópia temporária
+ * como Google Docs, lê o texto e envia a cópia para a lixeira. O original não muda.
+ * Requer o serviço avançado "Drive API" (já declarado no appsscript.json).
+ */
+function api_extrairTexto(id) {
+  var f = api_listarArquivos().filter(function (x) { return x.id === String(id); })[0];
+  if (!f) throw new Error('Arquivo não encontrado.');
+  if (!f.ocr) throw new Error('O OCR do Drive não lê este formato (' + f.mimeType + '). Converta para PNG, JPEG ou PDF, ou confira pela imagem.');
+  var copia = Drive.Files.copy(
+    { name: 'OCR temporário – ' + f.name, mimeType: 'application/vnd.google-apps.document' },
+    f.driveFileId,
+    { ocrLanguage: 'pt' }
+  );
+  try {
+    var texto = DocumentApp.openById(copia.id).getBody().getText();
+  } finally {
+    DriveApp.getFileById(copia.id).setTrashed(true);
+  }
+  if (f.status === 'recebido') api_marcarArquivo(f.id, 'texto_extraido', '');
+  return { text: texto };
+}
+
+function api_marcarArquivo(id, status, observacao) {
+  if (STATUS_ARQUIVO.indexOf(status) < 0) throw new Error('Status inválido.');
+  return comTrava_(function (ss) {
+    var aba = ss.getSheetByName('Arquivos');
+    var col = indice_(ABAS.Arquivos);
+    var ids = aba.getLastRow() < 2 ? [] : aba.getRange(2, 1, aba.getLastRow() - 1, 1).getValues();
+    for (var i = 0; i < ids.length; i++) {
+      if (String(ids[i][0]) === String(id)) {
+        var n = i + 2;
+        var antes = aba.getRange(n, col.status + 1).getValue();
+        aba.getRange(n, col.status + 1).setValue(status);
+        if (observacao) aba.getRange(n, col.observacao + 1).setValue(String(observacao).slice(0, 500));
+        historico_(ss, 'app', 'Arquivos', n, id, 'status', antes, status, observacao || '');
+        return;
+      }
+    }
+    throw new Error('Arquivo não encontrado.');
+  });
+}
+
 /* ===================== Auxiliares ===================== */
 
 function linhaPeso_(r) {
@@ -228,8 +376,8 @@ function linhaPeso_(r) {
     estado: 'informado', data_medicao: r.date, hora_medicao: r.time || '',
     precisao_data: r.time ? 'datahora' : 'dia', data_pendente: !!r.datePending,
     fonte: r.source, natureza: r.source === 'manual' ? 'relatado' : 'observado',
-    registrado_em: r.enteredOn || agora_().slice(0, 10), arquivo_id: '',
-    status_revisao: r.source === 'manual' ? 'confirmado' : 'pendente',
+    registrado_em: r.enteredOn || agora_().slice(0, 10), arquivo_id: r.fileId || '',
+    status_revisao: r.reviewStatus === 'pendente' ? 'pendente' : 'confirmado',
     observacao: r.note || '', excluido_em: '', motivo_exclusao: '',
   };
   return ABAS.Resultados.map(function (c) { return v[c]; });
@@ -243,6 +391,7 @@ function validarPeso_(r) {
   if (r.time && !/^\d{2}:\d{2}$/.test(String(r.time))) throw new Error('Horário inválido: use hh:mm.');
   if (typeof r.kg !== 'number' || !isFinite(r.kg) || r.kg < 30 || r.kg > 300) throw new Error('Peso fora da faixa esperada (30–300 kg).');
   if (FONTES_PESO.indexOf(r.source) < 0) throw new Error('Fonte desconhecida.');
+  if (r.fileId && !/^[\w-]{1,64}$/.test(String(r.fileId))) throw new Error('Arquivo de origem inválido.');
   if (r.note && String(r.note).length > 500) throw new Error('Observação muito longa (máx. 500 caracteres).');
 }
 

@@ -1,4 +1,33 @@
 import { SEED_RECORDS, WeightRecord } from './records';
+import { GOALS_V1, GoalVersion } from './scenarios';
+
+export type FileStatus = 'recebido' | 'texto_extraido' | 'conferido' | 'descartado';
+
+/** Arquivo original guardado na pasta "Originais" do Drive. */
+export interface StoredFile {
+  id: string;
+  name: string;
+  url: string;
+  mimeType: string;
+  sha256: string;
+  receivedAt: string;
+  status: FileStatus;
+  note: string;
+  /** O OCR do Drive lê este formato? */
+  ocr: boolean;
+}
+
+export interface UploadPayload {
+  name: string;
+  mimeType: string;
+  base64: string;
+  /** Vazio quando o navegador não consegue calcular; o servidor sempre recalcula. */
+  sha256: string;
+  /** Envia mesmo havendo arquivo idêntico. */
+  forcar?: boolean;
+}
+
+export type UploadResult = { file: StoredFile } | { duplicateOf: StoredFile };
 
 /**
  * Armazenamento dos registros de peso.
@@ -14,6 +43,14 @@ export interface WeightStore {
   add(record: WeightRecord): Promise<void>;
   /** Exclusão lógica: na planilha a linha é marcada como excluída e o histórico registra o motivo. */
   remove(id: string, reason: string): Promise<void>;
+  /** Versão vigente das metas (a maior versão da aba Metas). */
+  goals(): Promise<GoalVersion>;
+  /** Arquivos originais. Só existem no app publicado. */
+  readonly supportsFiles: boolean;
+  listFiles(): Promise<StoredFile[]>;
+  upload(file: UploadPayload): Promise<UploadResult>;
+  extractText(fileId: string): Promise<string>;
+  markFile(fileId: string, status: FileStatus, note?: string): Promise<void>;
 }
 
 /* ---------- Google Apps Script ---------- */
@@ -43,6 +80,12 @@ export const sheetStore: WeightStore = {
   list: () => callGas<WeightRecord[]>('api_listarPesos'),
   add: (record) => callGas<void>('api_adicionarPeso', record),
   remove: (id, reason) => callGas<void>('api_excluirPeso', id, reason),
+  goals: async () => (await callGas<GoalVersion | null>('api_lerMetas')) ?? GOALS_V1,
+  supportsFiles: true,
+  listFiles: () => callGas<StoredFile[]>('api_listarArquivos'),
+  upload: (file) => callGas<UploadResult>('api_enviarArquivo', file),
+  extractText: async (id) => (await callGas<{ text: string }>('api_extrairTexto', id)).text,
+  markFile: (id, status, note) => callGas<void>('api_marcarArquivo', id, status, note ?? ''),
 };
 
 /* ---------- localStorage (desenvolvimento) ---------- */
@@ -69,6 +112,12 @@ export const localStore: WeightStore = {
   list: async () => readLocal(),
   add: async (record) => writeLocal([...readLocal(), record]),
   remove: async (id) => writeLocal(readLocal().filter((r) => r.id !== id)),
+  goals: async () => GOALS_V1,
+  supportsFiles: false,
+  listFiles: async () => [],
+  upload: () => Promise.reject(new Error('O envio de arquivos só funciona no app publicado no Google.')),
+  extractText: () => Promise.reject(new Error('O OCR só funciona no app publicado no Google.')),
+  markFile: async () => undefined,
 };
 
 export function chooseStore(): WeightStore {

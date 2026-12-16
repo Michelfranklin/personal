@@ -22,7 +22,7 @@ Em `npm run dev` os dados ficam no `localStorage` do navegador. Publicado no Goo
 
 ## Limites desta versão
 
-- Metas ainda vêm do código (a aba Metas da planilha já guarda a v1, mas a interface não a lê).
-- Upload de arquivos para a pasta Originais e OCR ainda não existem na interface.
+- A importação de originais (OCR + conferência) gera só registros de peso por enquanto.
+- No modo de desenvolvimento as metas vêm do código (`GOALS_V1`); publicado, vêm da aba Metas.
 - Sem edição de registros (apenas exclusão) e sem edição/versionamento de metas na interface.
 - Cintura e HbA1c aparecem como "Sem registro" até as telas Corpo e Exames existirem.
